@@ -459,14 +459,10 @@ function exportRows() {
 
 const dedicatedRole = document.body.dataset.role;
 const desks = {
-  manager: ["Manager", "grid", "Manage entries across the factory"],
-  guard: ["Gate security", "truck", "Register arrivals and clear vehicles for exit"],
-  stores: ["Stores & weighbridge", "box", "Weigh incoming coils and issue material"],
-  floor: ["Production", "activity", "Post machine output, losses and work in progress"],
-  inspector: ["Quality control", "check", "Inspect output and release finished stock"],
-  sales: ["Sales", "cart", "Record customer orders and selling prices"],
-  shipping: ["Dispatch", "truck", "Match approved stock with orders and vehicles"],
-  accounts: ["Accounts", "cash", "Issue invoices and record receipts"],
+  inwards: ["Inwards entry", "cart", "Enter customer orders"],
+  guard: ["Guard", "truck", "Register trucks, weigh coils and record exits"],
+  manager: ["Factory manager", "grid", "Issue coils, record production and close shifts"],
+  shipping: ["Dispatch", "truck", "Send goods, create invoices and record payments"],
   owner: ["Owner reports", "trend", "Track inventory, order fulfilment and payments"]
 };
 const storeKey = "triveni.operations.v1";
@@ -480,18 +476,110 @@ const quantity = (key,label) => [key,label,"number"];
 const zeroField = (key,label) => [key,label,"zero"];
 const selectRows = (rows,label) => rows.map(row => [row.id,row.id+" · "+label(row)]);
 const actions = {
+  close:["manager","Shift count","SC"],
   gate:["guard","Truck arrival","GT"],
   exit:["guard","Truck exit","EX"],
-  receive:["stores","Receive coils","GR"],
-  issue:["stores","Issue to production","WO"],
-  back:["stores","Return unused wire","RT"],
-  run:["floor","Production entry","PR"],
-  inspect:["inspector","Quality decision","QC"],
-  order:["sales","Customer order","SO"],
+  receive:["guard","Receive coils","GR"],
+  issue:["manager","Issue to production","WO"],
+  back:["manager","Return unused wire","RT"],
+  run:["manager","Production entry","PR"],
+  inspect:["manager","Quality decision","QC"],
+  order:["inwards","Customer order","SO"],
   ship:["shipping","Dispatch stock","DS"],
-  bill:["accounts","Create invoice","IN"],
-  pay:["accounts","Record payment","PY"]
+  bill:["shipping","Create invoice","IN"],
+  pay:["shipping","Record payment","PY"]
 };
+
+const routeStages = ["Rod breaking","Wire drawing","Furnace","Redrawing","Galvanization","Conversion"];
+const residues = {loss:"Mill scale",scrap:"Scrap",ash:"Zinc ash",dross:"Zinc dross"};
+const itemCodes = Object.fromEntries([...productNames,...Object.values(residues)].map((name,i)=>[name,
+  ["72172010","73130020","73142010","72171010","73141910","73121030","72179099","72131090","73170019","26190090","72044900","26201900","26201900"][i]]));
+const flow = [
+ ["Start production",["issue","Issue coils to production"],["back","Return unused wire"]],
+ ["Make wire",["s0","Rod breaking"],["s1","Wire drawing"],["s2","Furnace lot"],["s3","Redrawing · optional"],["s4","Zinc coating"],["s5","Other product work"]],
+ ["Finish shift",["inspect","Final quantity"],["close","Shift closing"],["records","Stock and past entries"]]
+];
+const steps=flow.flatMap(group=>group.slice(1));
+const stepType=id=>/^s\d$/.test(id)?"run":id;
+function canProcess(r,stage){
+  if(r.state==="Hold") return false;
+  if(r.state==="Rework") return stage===r.stage;
+  if(r.product!=="GI wire") return stage==="Conversion";
+  return ({"Rod breaking":[undefined],"Wire drawing":["Rod breaking"],Furnace:["Wire drawing"],Redrawing:["Furnace"],Galvanization:["Furnace","Redrawing"]}[stage]||[]).includes(r.stage);
+}
+const readyForCheck=r=>r.type==="run" && r.state!=="Rework" && (r.product!=="GI wire" || r.stage==="Galvanization");
+const choiceLabel=r=>[r.product,r.spec,r.tag||r.furnaceLot,r.plan,kg(r.left)].filter(Boolean).join(" · ");
+function guideFields(id,b){
+  const type=stepType(id);
+  if(type==="close") return [["shift","Shift",shifts],zeroField("actual","Wire on floor, including held wire (kg)")];
+  const fields=entryFields(type,b);
+  const field=name=>fields.find(f=>f[0]===name);
+  if(type==="issue") return [["plan","Customer order",selectRows(b.open(b.orders).filter(o=>productNames.includes(o.product)),o=>o.customer+" · "+choiceLabel(o))],field("receipt"),field("weight")];
+  if(type==="run"){
+    const stage=routeStages[Number(id[1])];
+    const rows=b.wip.filter(r=>canProcess(r,stage));
+    return [["source","Choose wire",selectRows(rows,choiceLabel)],["stage","Step",[stage]],
+      id==="s0"?["machine","Machine",Array.from({length:12},(_,i)=>"RB-"+String(i+1).padStart(2,"0"))]:field("machine"),
+      field("shift"),...(id==="s2"?[["furnaceLot","Furnace lot number"]]:[]),
+      ...(["s1","s3"].includes(id)?[["size","Wire size after drawing (mm)","number"]]:[]),
+      field("input"),...(id==="s4"?[field("zinc"),field("coating"),["tag","Output coil tag(s)"]]:[]),
+      field("weight"),field("loss"),field("scrap"),...(id==="s4"?[field("ash"),field("dross")]:[]),field("stop")];
+  }
+  if(type==="inspect") return [["batch","Finished lot",selectRows(b.wip.filter(readyForCheck),r=>choiceLabel(r)+" · "+r.state)],quantity("finalKg","Final weight (kg)"),field("decision"),field("note"),zeroField("packs","Number of packs"),zeroField("feet","Length (feet, if used)")];
+  if(type==="ship") field("stock")[2]=selectRows(b.finished,choiceLabel);
+  return fields;
+}
+function managerGuide(b,log){
+  const requested=new URLSearchParams(location.hash.split("?")[1]).get("entry");
+  const current=steps.find(([key])=>key===requested);
+  const link=id=>"#manager?entry="+id;
+  const missing=id=>guideFields(id,b).find(f=>Array.isArray(f[2])&&!f[2].length);
+  const hints={issue:"Add an order and receive coils first.",receive:"Register an inward truck first.",s0:"Issue GI wire stock first.",s1:"Finish rod breaking first.",s2:"Finish drawing first. Use the same lot number for coils heated together.",s3:"Use furnace output only if the wire needs a smaller size.",s4:"Choose wire from the furnace or redrawing.",s5:"Choose a non-GI-wire order issued to production.",inspect:"Choose completed wire. Release only after packing.",ship:"You need an outward truck, an open order and released stock.",exit:"Weigh the truck or send goods first.",bill:"Send goods first.",pay:"Save an invoice first.",back:"Only unused wire can go back.",close:"Count all wire still in production."};
+  nav.innerHTML='<a class="nav-link" href="#manager">All steps</a><a class="nav-link" href="'+link("records")+'">Stock and past entries</a>';
+  main.classList.add("guided");
+  const records=current?.[0]==="records";
+  const home='<a class="all-steps" href="#manager">← All steps</a>';
+  if(records){main.insertAdjacentHTML("afterbegin",home);return}
+  if(!current){
+    main.innerHTML='<h1>What did you do?</h1><p>Choose one step to record it.</p>'+flow.map(([title,...items],i)=>
+      '<section class="phase"><h2>'+ (i+1)+' · '+title+'</h2><div>'+items.map(([id,label])=>{
+        const wait=id!=="records"&&missing(id);
+        return '<a href="'+link(id)+'" class="'+(wait?"waiting":"")+'"><strong>'+label+'</strong><span>'+(wait?"Waiting":"Open →")+'</span></a>';
+      }).join("")+'</div></section>').join("");
+    return;
+  }
+  const [id,label]=current,type=stepType(id);
+  const wait=missing(id);
+  const fields=guideFields(id,b);
+  const extra=id==="close"?"Expected on floor · "+kg(sum(b.wip,"left")):id==="s2"?"Use one furnace lot number for all coils heated together.":id==="s4"?"Enter zinc added to the tank separately from zinc on the wire.":id==="inspect"?"Release = packed and ready. Hold = keep aside. Rework = process again.":"";
+  main.innerHTML=home+'<section class="panel entry"><h1>'+label+'</h1><p>'+extra+'</p>'+
+    (wait?'<p class="saved">'+(hints[id]||"Complete the earlier step.")+'</p>':
+    '<form id="posting" data-step="'+id+'" data-type="'+type+'" data-version="'+log.length+'"><div class="fields">'+
+    [["operator","Your name"],...fields].filter(f=>f[0]!=="stage").map(fieldMarkup).join("")+
+    (type==="run"?'<input type="hidden" name="stage" value="'+routeStages[Number(id[1])]+'">':"")+
+    '</div><output id="calculation"></output><p id="feedback" role="alert"></p><button class="primary">Save entry</button></form>')+'</section>';
+  const form=main.querySelector("form");
+  if(!form)return;
+  for(const select of form.querySelectorAll("select")) if(select.options.length===2)select.selectedIndex=1;
+  for(const input of form.querySelectorAll('input[type="number"]')){
+    input.addEventListener("focus",()=>input.select());
+  }
+  if(type==="inspect"){
+    const batch=form.elements.batch;
+    const fill=()=>form.elements.finalKg.value=b.wip.find(r=>r.id===batch.value)?.left||"";
+    batch.oninput=fill;fill();
+  }
+  if(type==="run"){
+    const source=form.elements.source;
+    const prefill=()=>form.elements.input.value=b.wip.find(r=>r.id===source.value)?.left||"";
+    source.addEventListener("input",prefill);prefill();
+  }
+  if(type==="bill")form.onchange=()=>{
+    const r=b.dispatches.find(r=>r.id===form.elements.dispatch.value);
+    form.querySelector("output").textContent=r?"HSN "+(itemCodes[r.product]||"Check code")+" · "+r.weight/1000+" MTS · "+amountText(r.amount):"";
+  };
+  if(type==="bill")form.onchange();
+}
 
 function balances(log) {
   const of = type => log.filter(row => row.type === type);
@@ -509,6 +597,11 @@ function balances(log) {
   const dispatches = of("ship").filter(row => !of("bill").some(bill => bill.dispatch === row.id));
   const open = rows => rows.filter(row => row.left > 0);
   const finished = open(lots).filter(row => row.state === "Release");
+  for(const row of of("run")) for(const [key,product] of Object.entries(residues)){
+    const id=row.id+"-"+key;
+    const left=round((row[key]||0)-used("stock",id));
+    if(left>0) finished.push({id,left,origin:row.id,product,spec:"Bulk",state:"Release",stage:"By-product"});
+  }
   const wip = open(lots).filter(row => row.state !== "Release");
   return {of,gates,pending,raw:open(raw),finished,wip,orders,bills,dispatches,open};
 }
@@ -516,7 +609,7 @@ function balances(log) {
 function entryFields(type,b) {
   const lots = rows => selectRows(rows,row => [row.product,row.stage,kg(row.left)].filter(Boolean).join(" · "));
   const vehicles = direction => selectRows(b.pending.filter(row => row.direction === direction),row => row.number);
-  const product = ["product","Product",productNames];
+  const product = ["product","Product",type==="order"?Object.keys(itemCodes):productNames];
   const weight = quantity("weight","Quantity (kg)");
   const spec = ["spec","Size / specification"];
   switch(type) {
@@ -526,7 +619,7 @@ function entryFields(type,b) {
     case "issue": return [["receipt","Available receipt",selectRows(b.raw,r=>r.lot+" · "+kg(r.left))],product,spec,weight];
     case "back": return [["source","Unused issue",lots(b.wip.filter(r=>r.type==="issue"))],quantity("input","Returned weight (kg)")];
     case "run": return [["source","Input lot",lots(b.wip.filter(r=>r.state!=="Hold"))],["stage","Operation",stages],["machine","Machine / line"],["shift","Shift",shifts],quantity("input","Wire consumed (kg)"),quantity("weight","Output (kg)"),zeroField("loss","Scale loss (kg)"),zeroField("scrap","Wire scrap (kg)"),zeroField("zinc","Zinc added to tank (kg)"),zeroField("coating","Zinc on wire (kg)"),zeroField("ash","Zinc ash (kg)"),zeroField("dross","Zinc dross (kg)"),zeroField("stop","Downtime (min)")];
-    case "inspect": return [["batch","Output lot",lots(b.wip.filter(r=>r.type==="run" && r.state!=="Rework"))],["decision","Decision",["Release","Hold","Rework"]],["note","Inspection result / reason"]];
+    case "inspect": return [["batch","Output lot",lots(b.wip.filter(r=>!r.plan?r.type==="run" && r.state!=="Rework":readyForCheck(r)))],["decision","Decision",["Release","Hold","Rework"]],["note","Inspection result / reason"]];
     case "order": return [["customer","Customer"],product,spec,weight,quantity("rate","Rate per kg (₹)"),["due","Delivery date","date"]];
     case "ship": return [["truck","Outward truck",vehicles("Outward")],["order","Open order",selectRows(b.open(b.orders),o=>o.customer+" · "+o.product+" · "+o.spec+" · "+kg(o.left))],["stock","Released lot",selectRows(b.finished,r=>r.product+" · "+r.spec+" · "+kg(r.left))],weight,["note","Delivery note"]];
     case "bill": return [["dispatch","Unbilled dispatch",selectRows(b.dispatches,r=>r.customer+" · "+amountText(r.amount))],["reference","Invoice number"],["due","Payment due","date"]];
@@ -534,19 +627,32 @@ function entryFields(type,b) {
   }
 }
 
-function postEntry(log,type,values) {
+function postEntry(log,type,values,step) {
   const b = balances(log);
   const row = {type,id:actions[type][2]+"-"+String(log.length+1).padStart(4,"0"),time:new Date().toISOString(),operator:values.operator.trim()};
   const requireValue = (valid,message) => { if (!valid) throw new Error(message); };
   requireValue(row.operator,"Enter the name of the person posting.");
-  for (const [key,label,kind] of entryFields(type,b)) {
+  for (const [key,label,kind] of (step?guideFields(step,b):entryFields(type,b))) {
     const value = values[key]?.trim();
     if (kind==="count" && !value) continue;
+    if(kind==="zero" && !value){row[key]=0;continue;}
     requireValue(value,"Complete "+label+".");
     if (Array.isArray(kind)) requireValue(kind.some(option=>(Array.isArray(option)?option[0]:option)===value),"This selection is unavailable. Refresh the workspace.");
     row[key] = ["number","zero","count"].includes(kind) ? Number(value) : value;
   }
   const find = id => log.find(record=>record.id===id);
+  if(type==="close"){
+    row.expected=round(sum(b.wip,"left"));
+    row.difference=round(row.actual-row.expected);
+  }
+  if(type==="order" && Object.values(residues).includes(row.product)) row.spec="Bulk";
+  if(type==="issue" && step){
+    const order=find(row.plan);
+    row.product=order.product;
+    row.spec=order.spec;
+  }
+  if(type==="inspect" && step && row.finalKg!==b.wip.find(r=>r.id===row.batch).left) throw new Error("Weight must match the lot. Check the scale and the selected lot.");
+  if(type==="inspect" && step && row.decision==="Release") requireValue(Number.isInteger(row.packs)&&row.packs>0,"Enter the number of packs before release.");
   if (type==="gate") {
     row.number = row.number.toUpperCase().replace(/\s/g,"");
     requireValue(!b.gates.some(g=>g.number===row.number),"This vehicle is already inside the gate.");
@@ -562,6 +668,11 @@ function postEntry(log,type,values) {
   if (type==="run" || type==="back") {
     const source=b.wip.find(r=>r.id===row.source);
     requireValue(row.input<=source.left,"The input exceeds this lot’s remaining weight.");
+    if(source.plan) row.plan=source.plan;
+    if(type==="run"){
+      if(source.plan || step) requireValue(canProcess(source,row.stage),"Choose the next step for this wire.");
+      for(const key of ["coating","ash","dross","zinc"]) row[key]??=0;
+    }
     row.origin=source.receipt || source.origin;
     row.product=source.product;
     row.spec=source.spec;
@@ -574,6 +685,7 @@ function postEntry(log,type,values) {
   if (type==="ship") {
     const order=b.orders.find(r=>r.id===row.order);
     const stock=b.finished.find(r=>r.id===row.stock);
+    requireValue(!stock.plan||stock.plan===order.id,"Choose wire made for this order.");
     requireValue(stock.product===order.product && stock.spec.toLowerCase()===order.spec.toLowerCase(),"Select stock matching the ordered product and size.");
     requireValue(row.weight<=Math.min(order.left,stock.left),"Quantity exceeds available stock or remaining order.");
     row.customer=order.customer;
@@ -583,6 +695,8 @@ function postEntry(log,type,values) {
   if (type==="bill") {
     requireValue(!b.bills.some(r=>r.reference===row.reference),"This invoice number is already in use.");
     const shipment=find(row.dispatch);
+    row.hsn=itemCodes[shipment.product]||"Check code";
+    row.mts=shipment.weight/1000;
     row.customer=shipment.customer;
     row.amount=shipment.amount;
   }
@@ -616,12 +730,12 @@ function deskTable(title,headers,rows) {
 function operations(role) {
   const log=readLog();
   const b=balances(log);
-  const allowed=Object.keys(actions).filter(key=>role==="manager" || actions[key][0]===role);
+  const allowed=Object.keys(actions).filter(key=>actions[key][0]===role);
   const requested=new URLSearchParams(location.hash.split("?")[1]).get("entry");
   const type=allowed.includes(requested)?requested:allowed[0];
   const totals=[
     ["Raw coils",kg(sum(b.raw,"left"))],["In production & held",kg(sum(b.wip,"left"))],
-    ["Finished stock",kg(sum(b.finished,"left"))],["Inside gate",b.gates.length],
+    ["Finished stock",kg(sum(b.finished.filter(r=>r.stage!=="By-product"),"left"))],["By-products",kg(sum(b.finished.filter(r=>r.stage==="By-product"),"left"))],["Inside gate",b.gates.length],
     ["Dispatched",kg(sum(b.of("ship"),"weight"))],["Outstanding",amountText(sum(b.bills,"left"))]
   ];
   const navItem=([key,[name,symbol]])=>'<a class="nav-link" href="#'+key+'" '+(role===key?'aria-current="page"':'')+'>'+icon(symbol)+name+'</a>';
@@ -636,9 +750,9 @@ function operations(role) {
   document.querySelector("#breadcrumb").textContent="Factory workspace / "+desks[role][0];
   document.title="Triveni Wires · "+desks[role][0];
   const manager=role==="manager" || role==="owner";
-  const summary=manager?'<section class="summary-strip">'+totals.map(([name,value])=>'<div class="summary-box"><span>'+name+'</span><strong>'+value+'</strong></div>').join("")+'</section>':"";
+  const summary=manager?'<section class="summary-strip">'+totals.filter(([name])=>role==="owner"||!["Outstanding","Inside gate","Dispatched"].includes(name)).map(([name,value])=>'<div class="summary-box"><span>'+name+'</span><strong>'+value+'</strong></div>').join("")+'</section>':"";
   let content="";
-  if(type) {
+  if(type && role!=="manager") {
     content='<div class="entry-tabs">'+allowed.map(key=>'<a href="#'+role+'?entry='+key+'" '+(key===type?'aria-current="page"':'')+'>'+actions[key][1]+'</a>').join("")+'</div>';
     const fields=entryFields(type,b);
     const missing=fields.find(([, ,kind])=>Array.isArray(kind) && !kind.length);
@@ -656,10 +770,10 @@ function operations(role) {
     }));
   }
   if(manager || role==="guard") content+=deskTable("Vehicles inside",["Gate pass","Vehicle","Movement","Driver","Status"],b.gates.map(r=>[r.id,r.number,r.direction,r.driver,b.pending.includes(r)?"Awaiting processing":"Ready for exit"]));
-  if(manager || ["floor","stores","inspector"].includes(role)) content+=deskTable("Available lots",["Lot","Origin","Product","Stage","Status","Balance"],[...b.raw,...b.wip,...b.finished].map(r=>[r.id,r.origin||r.receipt||r.lot,r.product||"Wire rod",r.stage||"Stores",r.state||"Raw",kg(r.left)]));
-  if(manager || ["sales","shipping"].includes(role)) content+=deskTable("Order fulfilment",["Order","Customer","Product","Size","Due","Ordered","Pending"],b.orders.map(r=>[r.id,r.customer,r.product,r.spec,r.due,kg(r.weight),kg(r.left)]));
-  if(manager || role==="accounts") content+=deskTable("Receivables",["Invoice","Customer","Due","Invoiced","Outstanding"],b.bills.map(r=>[r.reference,r.customer,r.due,amountText(r.amount),amountText(r.left)]));
-  const records=log.filter(row=>manager || allowed.includes(row.type)).reverse();
+  if(manager) content+=deskTable("Available lots",["Lot","Origin","Product","Stage","Status","Balance"],[...b.raw,...b.wip,...b.finished].map(r=>[r.id,r.origin||r.receipt||r.lot,r.product||"Wire rod",r.stage||"Stores",r.state||"Raw",kg(r.left)]));
+  if(manager || ["inwards","shipping"].includes(role)) content+=deskTable("Order fulfilment",["Order","Customer","Product","Size","Due","Ordered","Pending"],b.orders.map(r=>[r.id,r.customer,r.product,r.spec,r.due,kg(r.weight),kg(r.left)]));
+  if(role==="owner" || role==="shipping") content+=deskTable("Receivables",["Invoice","Customer","Due","Invoiced","Outstanding"],b.bills.map(r=>[r.reference,r.customer,r.due,amountText(r.amount),amountText(r.left)]));
+  const records=log.filter(row=>role==="owner" || allowed.includes(row.type)).reverse();
   main.innerHTML=`<div class="page-heading"><div><h1>${desks[role][0]}</h1><p>${desks[role][2]}</p></div><span class="sample">Local demo · This browser only</span></div>
     ${summary}${content}<section class="panel entry"><h2>Entry history</h2>
     <input class="control" id="log-search" type="search" placeholder="Search entries" aria-label="Search entries">
@@ -678,17 +792,28 @@ function operations(role) {
       links.append(button);
     }
   }
+  if(role==="manager") {
+    managerGuide(b,log);
+    if(!dedicatedRole)nav.insertAdjacentHTML("beforeend",'<a class="nav-link" href="#overview">Dashboard</a>');
+  }
   const form=main.querySelector("#posting");
   if(form) {
     form.elements.operator.value=sessionStorage.getItem("operator-"+role)||"";
     const update=()=>{
       const data=Object.fromEntries(new FormData(form));
       const output=form.querySelector("output");
+      if(type==="bill"){
+        const shipment=b.dispatches.find(r=>r.id===data.dispatch);
+        output.textContent=shipment?"HSN "+(itemCodes[shipment.product]||"Check code")+" · "+shipment.weight/1000+" MTS · "+amountText(shipment.amount):"";
+      }
       if(type==="receive" && data.loaded && data.empty) {
         const net=data.loaded-data.empty;
         output.textContent="Net weight "+kg(net)+(data.coil?" · "+n(net/data.coil)+" standard coils":"");
       }
-      if(type==="run") output.textContent="Unaccounted weight "+kg(Number(data.input)+Number(data.coating)-data.weight-data.loss-data.scrap);
+      if(type==="run") {
+        const diff=round(Number(data.input)+Number(data.coating||0)-data.weight-data.loss-data.scrap);
+        output.textContent=diff===0?"Weights match":diff>0?kg(diff)+" still to record":"Output and losses are "+kg(-diff)+" too high";
+      }
       if(type==="order") output.textContent="Order value "+amountText(data.weight*data.rate);
       if(type==="run" && data.stage==="Rod breaking") {
         form.elements.machine.placeholder="RB-01 to RB-12";
@@ -699,9 +824,19 @@ function operations(role) {
         form.elements.machine.placeholder="Line or furnace ID";
       }
     };
+    if(type==="order"){
+      const product=form.elements.product;
+      product.onchange=()=>{
+        const bulk=Object.values(residues).includes(product.value);
+        form.elements.spec.readOnly=bulk;
+        if(bulk)form.elements.spec.value="Bulk";
+        else if(form.elements.spec.value==="Bulk")form.elements.spec.value="";
+      };
+    }
     form.oninput=update;
     update();
   }
+  if(!main.querySelector("#log-search"))return;
   main.querySelector("#log-search").oninput=event=>{
     for(const detail of main.querySelectorAll("details")) detail.hidden=!detail.textContent.toLowerCase().includes(event.target.value.trim().toLowerCase());
   };
@@ -716,14 +851,26 @@ main.addEventListener("submit",async event=>{
   const save=()=>{
     const log=readLog();
     if(log.length!==Number(form.dataset.version)) throw new Error("Another entry was saved. Reload to check the updated balances.");
-    const row=postEntry(log,form.dataset.type,Object.fromEntries(new FormData(form)));
+    const row=postEntry(log,form.dataset.type,Object.fromEntries(new FormData(form)),form.dataset.step);
     localStorage.setItem(storeKey,JSON.stringify([...log,row]));
     return row;
   };
   try {
     const row=navigator.locks?await navigator.locks.request(storeKey,save):save();
     sessionStorage.setItem("operator-"+active,row.operator);
+    if(active==="manager"){
+      const next=({issue:row.product==="GI wire"?["s0"]:["s5"],s0:["s1"],s1:["s2"],s2:["s4","s3"],s3:["s4"],s4:["inspect"],s5:["inspect"],inspect:["close"]})[form.dataset.step]||[];
+      history.replaceState(null,"","#manager");
+      operations(active);
+      main.insertAdjacentHTML("afterbegin",'<p class="saved" role="status">✓ Saved '+row.id+' · '+escape(row.stage||actions[row.type][1])+(row.weight?" · "+kg(row.weight):"")+(row.type==="close"?" · Difference "+kg(row.difference):"")+'</p>');
+      const links=next.map(id=>'<a class="all-steps" href="#manager?entry='+id+'">'+steps.find(item=>item[0]===id)[1]+' →</a>').join("");
+      if(links) main.querySelector(".saved").insertAdjacentHTML("afterend",'<div class="next-task">'+links+'</div>');
+      window.scrollTo(0,0);
+      return;
+    }
     operations(active);
+    const nextAction={gate:row.direction==="Inward"?"receive":null,receive:"exit",ship:"bill",bill:"pay"}[row.type];
+    if(nextAction) main.querySelector(".entry").insertAdjacentHTML("afterbegin",'<a class="all-steps" href="#'+active+'?entry='+nextAction+'">'+actions[nextAction][1]+' →</a>');
     main.querySelector(".entry").insertAdjacentHTML("afterbegin",'<p class="saved" role="status">'+row.id+' saved · '+actions[row.type][1]+'</p>');
   } catch(error) {
     form.querySelector("#feedback").textContent=error.message;
@@ -740,6 +887,7 @@ main.addEventListener("input",event=>{
 });
 
 function draw() {
+  main.classList.remove("guided");
   const operational = Object.hasOwn(desks,active);
   document.querySelector(".brand small").textContent=operational?"Factory workspace":"Owner dashboard";
   document.querySelector(".topbar-right .sample").textContent=operational?"Local entries":"Sample data";

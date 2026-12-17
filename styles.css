@@ -312,3 +312,19 @@ th[aria-sort=descending] button::after {content:'↓'}
 .record-jump {width:100%;text-align:left;background:transparent;border:0;cursor:pointer}
 body[data-role] h2 {scroll-margin-top:90px}
 @media(min-width:721px){body[data-role] .entry-tabs {display:none}}
+.guided {max-width:1060px;margin:auto}
+.guided .phase {margin:25px 0}
+.guided .phase h2 {font-size:19px;margin-bottom:12px}
+.phase>div {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));gap:10px}
+.phase a,.all-steps {display:flex;justify-content:space-between;align-items:center;gap:12px;background:white;border:1px solid var(--line);border-radius:12px;padding:17px;color:var(--ink);font-size:17px;text-decoration:none}
+.phase a span {font-size:14px;color:var(--teal);white-space:nowrap}
+.phase a.waiting span {color:#805014}
+.phase a:hover,.all-steps:hover {border-color:var(--teal);background:var(--mint)}
+.all-steps {width:fit-content;color:var(--positive);font-weight:600}
+.guided .entry {max-width:740px}
+.guided .fields {grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr))}
+.guided .fields label,.guided p {font-size:17px;color:var(--ink)}
+.guided .fields :is(input,select),.guided .primary {height:53px;font-size:18px}
+.guided .primary {width:100%}
+.guided #feedback {color:var(--red)}
+.next-task {display:flex;flex-wrap:wrap;gap:10px;margin-bottom:22px}
