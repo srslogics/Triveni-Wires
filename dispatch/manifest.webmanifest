@@ -1,0 +1,17 @@
+{
+  "name": "Triveni \u00b7 Dispatch",
+  "short_name": "Dispatch",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#19516d",
+  "background_color": "#f4f7f7",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

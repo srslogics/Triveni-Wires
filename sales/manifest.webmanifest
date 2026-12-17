@@ -1,0 +1,17 @@
+{
+  "name": "Triveni \u00b7 Sales",
+  "short_name": "Sales",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#8b3654",
+  "background_color": "#f4f7f7",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

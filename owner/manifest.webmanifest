@@ -1,0 +1,17 @@
+{
+  "name": "Triveni \u00b7 Owner reports",
+  "short_name": "Owner reports",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#182e39",
+  "background_color": "#f4f7f7",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
