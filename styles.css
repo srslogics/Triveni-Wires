@@ -328,3 +328,15 @@ body[data-role] h2 {scroll-margin-top:90px}
 .guided .primary {width:100%}
 .guided #feedback {color:var(--red)}
 .next-task {display:flex;flex-wrap:wrap;gap:10px;margin-bottom:22px}
+.download-actions {display:flex;flex-wrap:wrap;gap:10px}
+.download-actions button+button {background:var(--nav)}
+.report-note,.report-stamp {color:var(--muted);font-size:13px;margin:14px 0}
+.report-stamp {font-weight:650;color:var(--positive)}
+.downloads .desk-table {margin-bottom:0}
+@media print {
+  body:not(.print-selection) .downloads,.print-selection main>:not(.downloads),.print-selection .downloads>:not(#report-preview) {display:none!important}
+  .print-selection :is(.downloads,.desk-table,.table-scroll) {border:none;overflow:visible;padding:0;box-shadow:none}
+  .print-selection table {table-layout:fixed;width:100%;min-width:0}
+  .print-selection :is(th,td) {white-space:normal;overflow-wrap:anywhere;font-size:9px;padding:5px 2px}
+  .print-selection .panel-header {break-after:avoid}
+}

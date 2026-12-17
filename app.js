@@ -447,10 +447,14 @@ function exportRows() {
   const {rows} = visibleRows();
   const quote = value => '"' + String(scalar(value)).replace(/"/g,'""') + '"';
   const csv = [report.columns,...rows].map(row => row.map(quote).join(",")).join("\r\n");
+  saveCSV(csv,"triveni-" + active + "-sample.csv");
+}
+
+function saveCSV(csv,filename) {
   const url = URL.createObjectURL(new Blob(["\ufeff",csv],{type:"text/csv;charset=utf-8"}));
   const download = document.createElement("a");
   download.href = url;
-  download.download = "triveni-" + active + "-sample.csv";
+  download.download = filename;
   document.body.append(download);
   download.click();
   download.remove();
@@ -727,6 +731,77 @@ function deskTable(title,headers,rows) {
   return `<section class="panel desk-table"><header class="panel-header"><h2>${title}</h2><span>${rows.length} records</span></header><div class="table-scroll"><table><thead><tr>${headers.map(h=>"<th>"+h+"</th>").join("")}</tr></thead><tbody>${rows.map(row=>"<tr>"+row.map(value=>"<td>"+escape(value)+"</td>").join("")+"</tr>").join("") || '<tr><td colspan="'+headers.length+'">No entries yet</td></tr>'}</tbody></table></div></section>`;
 }
 
+function ownerDownloads(log) {
+  const panel=document.createElement("section");
+  panel.className="panel entry downloads";
+  main.querySelector(".summary-strip").after(panel);
+  const day=date=>[date.getFullYear(),String(date.getMonth()+1).padStart(2,"0"),String(date.getDate()).padStart(2,"0")].join("-");
+  const today=day(new Date());
+  panel.innerHTML=`<h2>Download reports</h2>
+    <div class="fields"><label>Report<select id="report-kind"></select></label>
+    <label>Include entries through<input type="date" id="through" max="${today}" value="${today}" required></label></div>
+    <div class="download-actions"><button class="primary">Download CSV</button><button class="primary">Print / Save PDF</button></div>
+    <p class="report-note">Includes all saved entries up to this date in this browser. The dashboard below shows current balances.</p>
+    <div id="report-preview" aria-live="polite"></div>`;
+  const kind=panel.querySelector("select"),date=panel.querySelector("input");
+  const [csv,pdf]=panel.querySelectorAll("button");
+  const preview=panel.querySelector("#report-preview");
+  let sheet;
+  function refresh(){
+    csv.disabled=pdf.disabled=true;
+    if(!date.validity.valid){preview.textContent="Choose a date up to today.";return;}
+    const history=log.filter(r=>day(new Date(r.time))<=date.value);
+    const b=balances(history);
+    const find=id=>history.find(r=>r.id===id)||{};
+    const rows=(type,fields)=>b.of(type).map(r=>[day(new Date(r.time)),r.id,...fields(r),r.operator]);
+    const detail=(title,type,columns,fields)=>[title,["Date","ID",...columns,"Entered by"],rows(type,fields)];
+    const total=(list,key="left")=>round(sum(list,key));
+    const sheets=[
+      ["Factory summary",["Measure","Value","Unit"],[
+        ["Coils received",total(b.of("receive"),"weight"),"kg"],
+        ["Issued to production",total(b.of("issue"),"weight"),"kg"],
+        ["Returned to stores",total(b.of("back"),"weight"),"kg"],
+        ["Raw stock",total(b.raw),"kg"],["In production and held",total(b.wip),"kg"],
+        ["Finished stock",total(b.finished.filter(r=>r.stage!=="By-product")),"kg"],
+        ["By-products",total(b.finished.filter(r=>r.stage==="By-product")),"kg"],
+        ["Vehicles inside",b.gates.length,"vehicles"],["Dispatched",total(b.of("ship"),"weight"),"kg"],
+        ["Invoiced",total(b.bills,"amount"),"INR"],["Payments received",total(b.of("pay"),"amount"),"INR"],["Outstanding",total(b.bills),"INR"]]],
+      ["Stock by lot",["Lot","Origin","Product","Size","Stage","Status","Balance kg"],[...b.raw,...b.wip,...b.finished].map(r=>[r.id,r.origin||r.receipt||r.lot,r.product||"Wire rod",r.spec,r.stage||"Stores",r.state||"Raw",r.left])],
+      detail("Truck register","gate",["Vehicle","Direction","Driver","Party","Reference","Status"],r=>[r.number,r.direction,r.driver,r.party,r.reference,b.gates.includes(r)?"Inside":"Exited"]),
+      detail("Coil receipts","receive",["Truck","Supplier lot","Loaded kg","Empty kg","Net kg","Coils"],r=>[find(r.truck).number,r.lot,r.loaded,r.empty,r.weight,r.count]),
+      detail("Production runs","run",["Shift","Machine","Stage","Source","Input kg","Coating kg","Output kg","Scale kg","Scrap kg","Stop min"],r=>[r.shift,r.machine,r.stage,r.source,r.input,r.coating,r.weight,r.loss,r.scrap,r.stop]),
+      detail("Zinc usage","run",["Stage","Tank addition kg","On wire kg","Ash kg","Dross kg"],r=>[r.stage,r.zinc,r.coating,r.ash,r.dross]),
+      detail("Final quantities","inspect",["Lot","Product","Decision","Weight kg","Packs","Feet"],r=>[r.batch,find(r.batch).product,r.decision,r.finalKg??find(r.batch).weight,r.packs,r.feet]),
+      detail("Shift closing","close",["Shift","Expected kg","Actual kg","Difference kg"],r=>[r.shift,r.expected,r.actual,r.difference]),
+      ["Customer orders",["Order","Customer","Product","Size","Due","Ordered kg","Pending kg","INR per kg"],b.orders.map(r=>[r.id,r.customer,r.product,r.spec,r.due,r.weight,r.left,r.rate])],
+      detail("Dispatches","ship",["Order","Customer","Product","Lot","Vehicle","Sent kg","Value INR"],r=>[r.order,r.customer,r.product,r.stock,find(r.truck).number,r.weight,r.amount]),
+      ["Invoices and receivables",["Invoice","Dispatch","Customer","Due","Billed INR","Paid INR","Outstanding INR"],b.bills.map(r=>[r.reference,r.dispatch,r.customer,r.due,r.amount,round(r.amount-r.left),r.left])],
+      detail("Payments","pay",["Invoice","Customer","Reference","Received INR"],r=>[find(r.invoice).reference,find(r.invoice).customer,r.reference,r.amount])
+    ];
+    if(!kind.length) sheets.forEach(([title],i)=>kind.add(new Option(title,i)));
+    const [title,headers,data]=sheets[kind.selectedIndex];
+    sheet=[headers,...data];
+    preview.innerHTML='<div class="report-stamp">Triveni Wires · Local records through '+escape(date.value)+'</div>'+deskTable(title,headers,data.map(row=>row.map(v=>v??"—")));
+    csv.disabled=pdf.disabled=!history.length||!data.length;
+    if(!history.length)preview.textContent="No factory entries saved through this date.";
+  }
+  kind.onchange=date.onchange=refresh;
+  refresh();
+  csv.onclick=()=>{
+    const quote=value=>{
+      let text=String(value??"");
+      if(typeof value==="string" && /^\s*[=+@-]/.test(text))text="'"+text;
+      return '"'+text.replaceAll('"','""')+'"';
+    };
+    const file=kind.selectedOptions[0].text.toLowerCase().replaceAll(" ","-");
+    saveCSV(sheet.map(row=>row.map(quote).join(",")).join("\r\n"),"triveni-"+file+"-through-"+date.value+".csv");
+  };
+  pdf.onclick=()=>{
+    document.body.classList.add("print-selection");
+    try {window.print();} finally {document.body.classList.remove("print-selection");}
+  };
+}
+
 function operations(role) {
   const log=readLog();
   const b=balances(log);
@@ -792,6 +867,7 @@ function operations(role) {
       links.append(button);
     }
   }
+  if(role==="owner") ownerDownloads(log);
   if(role==="manager") {
     managerGuide(b,log);
     if(!dedicatedRole)nav.insertAdjacentHTML("beforeend",'<a class="nav-link" href="#overview">Dashboard</a>');
